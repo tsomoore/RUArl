@@ -13,19 +13,11 @@ jsonl log, one directory per training step and one JSONL file per rollout:
     runs/<run_name>_trajectories/step_000007/<phase>_<task_id>_rollout0.jsonl
 
 Each file starts with a `{"type": "task", ...}` header line (goal, task info,
-final reward, the policy version that generated the rollout when known)
-followed by one `{"type": "step", ...}` line per turn, so a single file is
-readable on its own. Controlled by `train.trajectory_log_every` (0 disables
-it); every rollout of a logged step is written, none are sampled away. What
-a step directory holds depends on the trainer:
-
-  synchronous runs: exactly the rollouts that step consumed, plus that
-    step's evaluation rollouts (phase "eval");
-  asynchronous runs: the training rollouts that COMPLETED during that
-    iteration (rollouts and updates overlap, so a batch mixes policy
-    versions; each file's header says which version generated it), plus
-    the evaluation rollouts of the evaluation scheduled at that step, even
-    though that evaluation finishes later.
+final reward) followed by one `{"type": "step", ...}` line per turn, so a
+single file is readable on its own. Controlled by `train.trajectory_log_every`
+(0 disables it); every rollout of a logged step is written, none are sampled
+away. A step directory holds exactly the rollouts that step consumed, plus
+that step's evaluation rollouts (phase "eval").
 
 Inspect these when a run behaves oddly at a particular step.
 
@@ -84,9 +76,8 @@ class MetricsLogger:
       update_time_s        time the session spent in `train_step`.
       learner_wait_s       step_time_s minus update time and sampler
                            snapshot saves: time the learner spent on
-                           anything else (sampling in a synchronous run,
-                           waiting for fresh groups in an asynchronous one,
-                           and blocking evaluations).
+                           sampling, waiting for rollouts, or blocking
+                           evaluations.
       learner_wait_frac    learner_wait_s / step_time_s.
       rollout_time_s       first start to last end of the training episodes
                            that finished in the interval.
@@ -290,7 +281,7 @@ class MetricsLogger:
                     "context window before spending more compute"
                 )
         # "time" (epoch seconds) makes wall-clock-per-step analysis possible
-        # from the logs alone; the async and stale-rollout diagnostics use it.
+        # from the logs alone.
         record = {"step": step, "time": now, **metrics}
         if self._f:
             self._f.write(json.dumps(record) + "\n")
@@ -312,21 +303,16 @@ class MetricsLogger:
     def _write_trajectories(self, step: int, training_record: bool) -> None:
         """Drain buffered episodes to `<trajectory_dir>/step_<n>/`.
 
-        An episode tagged with a step (rollout.rollout_phase(step=...), used
-        for asynchronous evaluations) goes to that step's directory; any
-        other goes to `step`'s, the record being logged. The
-        `trajectory_log_every` filter applies to the target step.
+        An episode tagged with a step (`rollout.rollout_phase(step=...)`, for
+        evaluations) goes to that step's directory; any other goes to
+        `step`'s, the record being logged. The `trajectory_log_every` filter
+        applies to the target step.
 
         A training record drains the whole buffer. An evaluation record
         (`training_record` False) drains only evaluation rollouts and leaves
-        training rollouts buffered for the next training record: in an
-        asynchronous run an evaluation finishes in the middle of a later
-        iteration, and its record must not file that iteration's training
-        rollouts under an earlier step. Training rollouts are therefore
-        filed under the iteration during which they completed, exactly.
-        Whatever is drained is written or discarded (steps that are not
-        captured), never kept, so transcripts cannot accumulate in memory
-        across a long run.
+        training rollouts buffered for the next training record. Whatever is
+        drained is written or discarded (steps that are not captured), never
+        kept, so transcripts cannot accumulate in memory across a long run.
         """
         from scottyrl.rollout import PENDING_TRAJECTORIES
 
@@ -347,7 +333,7 @@ class MetricsLogger:
             # whose rollouts finished across two records) continues the
             # numbering from the files already there.
             rollout_counts: dict[tuple, int] = {}
-            for phase, step_tag, policy_version, task, tool_docs, reward, num_steps, turns in pending:
+            for phase, step_tag, task, tool_docs, reward, num_steps, turns in pending:
                 target = step if step_tag is None else step_tag
                 if target % self.trajectory_log_every != 0:
                     continue
@@ -366,9 +352,6 @@ class MetricsLogger:
                         "type": "task",
                         "phase": phase,
                         "step": target,
-                        # The policy version that generated this rollout
-                        # (async runs; None when the trainer does not stamp it).
-                        "policy_version": policy_version,
                         "task_id": task.id,
                         "goal": task.goal,
                         "max_steps": task.max_steps,

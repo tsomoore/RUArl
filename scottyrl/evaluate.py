@@ -38,9 +38,8 @@ async def evaluate_policy(
                     traj.info.get("physics_steps", 0))
 
     # Tag these rollouts so trajectory logs can distinguish eval from
-    # training. A step tag already set by the caller (the async trainer's
-    # run_evaluation) is kept, so the transcripts land in that step's
-    # directory.
+    # training. A step tag already set by the caller is kept, so the
+    # transcripts land in that step's directory.
     with rollout_phase("eval", step=current_phase()[1]):
         results = await gather_rollouts(one(task) for task in tasks for _ in range(k))
 

@@ -32,6 +32,40 @@ trained VLA benchmark or a real-robot result.
 - **Evaluation and analysis:** paired seeds and geometries, separate history and
   transfer slices, history probes, and reproducible per-episode accounting.
 
+## Why the main method is synchronous
+
+RUA-RL deliberately does **not** use asynchronous GRPO in its main method. We
+considered the upstream producer-consumer design, including versioned policy
+snapshots, bounded queues, `max_staleness` dropping and importance-weighted
+updates, and removed it from the active package for a counterfactual-training
+reason:
+
+- A root comparison forces four suffixes from one frozen physical state and one
+  policy version: two continuations for retrying at cached coordinates and two
+  for re-localizing. If sampling and updating overlap, suffixes can come from
+  different policy versions, so the estimated gap
+  $\widehat Q_{\text{locate}}-\widehat Q_{\text{pick}}$ also contains a
+  policy-version change.
+- Correcting that would require root-level off-policy weights. With only two
+  suffixes per action, those weights would add substantial variance to the
+  local estimand; the existing counterfactual objective and replay accounting
+  are not derived for async stale data.
+- The actual workload is small and tightly coupled: 24 updates, two roots per
+  batch and four forced suffixes per root, running as one local FP16/PEFT
+  training process with no separate rollout service. The queue, version and
+  snapshot-copy overhead cannot provide a useful net benefit here, while
+  paired seeds and lockstep MuJoCo batches are easier to keep reproducible.
+- We therefore removed async-only configuration fields, the async trainer,
+  its entry point and its tests from the active code path. The course-stage
+  implementation is archived under [`legacy/course/`](legacy/course/) for
+  provenance. `asyncio` remains in the environment and evaluation interfaces
+  for I/O and concurrent MuJoCo worlds within a batch; it is not cross-version
+  asynchronous RL.
+
+See [`docs/design-decisions.md`](docs/design-decisions.md) for the full
+decision record and the conditions under which asynchronous training would be
+worth revisiting.
+
 ## Headline results
 
 Final four-arm ablation on three paired training seeds (`47168`, `47268`,
@@ -88,7 +122,7 @@ scottyrl/
 ├── train/counterfactual.py                 counterfactual root objective
 ├── train/replay.py                         budget-aware failure replay
 ├── agents/, policy.py, rollout.py          generic agent/RL interfaces
-└── train/                                  synchronous and asynchronous GRPO cores
+└── train/                                  synchronous GRPO and counterfactual primitives
 scripts/
 ├── tabletop.py                             CPU paired recovery experiment
 ├── tabletop_qwen.py                        Qwen3-4B LoRA training/evaluation
@@ -97,7 +131,8 @@ scripts/
 ├── audit_qwen.py, kaggle_cf.py             archive audit and Kaggle launcher
 └── qwen_progress.py                        experiment progress viewer
 tests/                                      tabletop, counterfactual, replay, KL and policy tests
-configs/tabletop_turn_grpo.yaml             generic tabletop config example
+configs/tabletop_turn_grpo.yaml             synchronous tabletop config example
+docs/design-decisions.md                    design record for synchronous training
 legacy/course/                              archived upstream course materials
 ```
 

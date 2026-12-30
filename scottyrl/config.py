@@ -114,12 +114,6 @@ class TrainConfig:
     # checkpoints manifest and reporting all follow run_name.
     log_path: str | None = None
 
-    # Async-only settings
-    num_workers: int = 8
-    groups_per_batch: int = 8
-    max_staleness: int = 2  # drop groups sampled > this many versions ago
-    queue_capacity: int = 16
-
     # Identity of one experiment. A run_name that already has results under
     # runs/ is refused unless `resume` is set (see check_run_name_available),
     # so a changed experiment gets a changed run_name.
@@ -150,8 +144,6 @@ def _validate_train_config(config: TrainConfig) -> None:
         raise ValueError("train.adaptive_replay must be a boolean")
     if config.adaptive_replay and (config.env != "tabletop" or config.algo == "reinforce"):
         raise ValueError("adaptive_replay requires tabletop and grpo or turn_grpo")
-    if config.max_staleness < 0:
-        raise ValueError("train.max_staleness must be nonnegative")
     value = config.grad_clip_norm
     if (
         not isinstance(value, (int, float))

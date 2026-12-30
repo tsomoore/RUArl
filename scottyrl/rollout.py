@@ -15,11 +15,9 @@ from scottyrl.types import Trajectory
 # training step, which is what the on-disk layout is keyed by. Buffering here
 # keeps run_episode's signature unchanged.
 #
-# Each entry: (phase, step_tag, policy_version, task, tool_docs, reward,
-# num_steps, turns). `phase` and `step_tag` come from the enclosing
-# rollout_phase block ("train" and None by default); `policy_version` is the
-# agent's policy.version when the trainer stamped one (the async trainer's
-# publish_policy does), else None. `turns` holds one dict per turn with the
+# Each entry: (phase, step_tag, task, tool_docs, reward, num_steps, turns).
+# `phase` and `step_tag` come from the enclosing rollout_phase block
+# ("train" and None by default). `turns` holds one dict per turn with the
 # agent's raw (untruncated) completion, the tool call parsed out of it (None
 # when parsing failed, the signal that the model is producing malformed
 # output), how many tokens it generated, and what the environment returned.
@@ -35,12 +33,9 @@ EPISODE_TIMES: list[tuple[str, float, float]] = []
 
 # The (phase, step_tag) of the episodes run in the current context. Rollouts
 # run during held-out evaluation are tagged "eval" so they can be told apart
-# from training rollouts in the transcript directories; an evaluation the
-# async trainer schedules as a task also tags its scheduling step, so its
-# transcripts land in that step's directory however late they finish. A
-# ContextVar rather than a module global: asyncio tasks copy the context when
-# created, so an evaluation task's tag never leaks into the rollout workers
-# that run concurrently with it.
+# from training rollouts in the transcript directories. A ContextVar rather
+# than a module global: asyncio tasks copy the context when created, so
+# phase tags do not leak between concurrently running tasks.
 _PHASE: contextvars.ContextVar[tuple[str, int | None]] = contextvars.ContextVar(
     "rollout_phase", default=("train", None)
 )
@@ -54,8 +49,7 @@ def current_phase() -> tuple[str, int | None]:
 @contextlib.contextmanager
 def rollout_phase(phase: str, step: int | None = None):
     """Tag every episode run inside this block with `phase` (e.g. "eval") and,
-    when given, the absolute log step its transcripts belong to. See
-    evaluate.py and AsyncGRPOTrainer.run_evaluation."""
+    when given, the absolute log step its transcripts belong to."""
     token = _PHASE.set((phase, step))
     try:
         yield
@@ -167,9 +161,8 @@ async def _interact(agent: Agent, env: Env) -> Trajectory:
 
     phase, step_tag = _PHASE.get()
     if phase != "offline":
-        policy_version = getattr(getattr(agent, "policy", None), "version", None)
         PENDING_TRAJECTORIES.append(
-            (phase, step_tag, policy_version, env.task, env.tool_docs, reward, num_steps, turns)
+            (phase, step_tag, env.task, env.tool_docs, reward, num_steps, turns)
         )
         EPISODE_TIMES.append((phase, started, time.time()))
 

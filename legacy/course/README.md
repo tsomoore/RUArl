@@ -10,7 +10,11 @@ points**.
 - `configs/`: Number Search and TextCraft-Synth assignment configs.
 - `data/`: original Number Search and TextCraft-Synth splits and recipe book.
 - `envs/`: original Number Search and TextCraft-Synth environments.
-- `scripts/`: original checkpoint export, evaluation, and course submission utilities.
+- `scripts/`: original checkpoint export, evaluation, and course submission utilities,
+  plus `train_async.py`, the course-stage asynchronous GRPO entry point.
+- `train/async_grpo.py`: course-stage asynchronous GRPO trainer. It is archived
+  because RUA-RL's main method uses synchronous counterfactual batches; see
+  `docs/design-decisions.md`.
 - `tests/test_envs.py`: original course environment tests.
 - `assets/scottyrl-logo.webp`: upstream ScottyRL mascot.
 

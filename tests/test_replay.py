@@ -1,11 +1,8 @@
 """The adaptive sampler must not consume evaluation results or stale outcomes."""
 
-import asyncio
-
 import pytest
 
 from scottyrl.config import ModelConfig, TrainConfig
-from scottyrl.train.async_grpo import AsyncGRPOTrainer, GroupResult
 from scottyrl.train.replay import FailureReplay
 from scottyrl.train.sync import SyncTrainer
 from scottyrl.types import Task, Trajectory
@@ -52,17 +49,10 @@ def test_coverage_and_normal_start_schedule_match_uniform():
         assert [t.id == "clean" for t in a] == [t.id == "clean" for t in u]
 
 
-def test_trainer_records_only_accepted_groups():
-    cfg = TrainConfig(env="tabletop", adaptive_replay=True, group_size=2,
-                      groups_per_batch=1, max_staleness=0)
-    args = (None, None, tasks(), [], ModelConfig(), cfg, None)
-    trainer = AsyncGRPOTrainer(*args)
-    queue = asyncio.Queue()
-    queue.put_nowait(GroupResult("hard", -1, [], [0, 0], 800))
-    queue.put_nowait(GroupResult("easy", 0, [], [1, 1], 800))
-    asyncio.run(trainer.collect_fresh_batch(queue, {}))
-    hard, easy = trainer.replay.probabilities(["hard", "easy"])
-    assert hard > easy
-    sync = SyncTrainer(*args)
+def test_sync_trainer_records_replay_outcomes():
+    cfg = TrainConfig(env="tabletop", adaptive_replay=True, group_size=2)
+    sync = SyncTrainer(None, None, tasks(), [], ModelConfig(), cfg, None)
     sync.build_batch([[Trajectory(tasks()[-1], [], 1, 1, {"physics_steps": 400}) for _ in range(2)]])
-    assert sync.replay.probabilities(["hard", "easy"]) == [hard, easy]
+    hard, easy = sync.replay.probabilities(["hard", "easy"])
+    assert hard > easy
+    assert hard + easy == pytest.approx(1)

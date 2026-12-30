@@ -1,3 +1,5 @@
+# Synchronous tabletop config. RUA-RL deliberately excludes async GRPO;
+# see docs/design-decisions.md for the counterfactual-training rationale.
 # Generate snapshots with scripts/tabletop.py --write-splits before remote training.
 # For an outcome-only comparison set train.algo=grpo and choose another run_name.
 model:
@@ -11,10 +13,6 @@ train:
   algo: turn_grpo
   group_size: 4
   tasks_per_batch: 2
-  groups_per_batch: 2
-  num_workers: 2
-  queue_capacity: 2
-  max_staleness: 1
   num_steps: 20
   eval_every: 5
   eval_tasks: 16

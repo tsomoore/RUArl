@@ -25,8 +25,7 @@ def to_tinker_datum(seq: TokenSequence, loss_fn: str, advantage_scale: float = 1
           This is the unclipped variant used for REINFORCE and also requires
           sampling logprobs.
       "cross_entropy": token loss -weight * log pi_theta with weight = A.
-          This is REINFORCE with *no* importance weighting, exactly the
-          "async without IW" ablation.
+          This is REINFORCE with no importance weighting.
 
     `advantage_scale` multiplies every on-mask advantage (for
     `cross_entropy`, every weight) before it enters the datum; off-mask
@@ -137,11 +136,10 @@ class TinkerSession:
     sampler snapshot in `snapshots` so the run can be packaged and
     re-evaluated.
 
-    Two counters describe a run's progress. The trainers count ITERATIONS
+    Two counters describe a run's progress. The trainer counts ITERATIONS
     (1, 2, ...; a skipped iteration advances this count without an update)
     and the session counts OPTIMIZER STEPS (`completed_steps`). The log
-    steps and the sync snapshot names follow iterations; the async version
-    numbers follow optimizer steps.
+    steps and snapshot names follow iterations.
 
     Resuming: pass `resume=True` and the path of a resume marker written by
     an earlier process (see config.resume_marker_path). `start()` then
@@ -149,13 +147,10 @@ class TinkerSession:
     sets
 
       step_offset      the marker's `step`: the absolute iteration whose
-                       update produced the checkpoint. The trainers count
-                       from 1 again; adding this makes their iteration
+                       update produced the checkpoint. The trainer counts
+                       from 1 again; adding this makes its iteration
                        numbers absolute (log steps, `step_` snapshot names).
       completed_steps  the marker's `optimizer_steps`.
-      version_offset   the same number; the async trainer's versions count
-                       updates, so adding it makes `v` names and logged
-                       policy versions absolute.
       resumes          how many times the run has been resumed (1 for the
                        first resumed process); every snapshot name of a
                        resumed process gets `_r{resumes}` appended.
@@ -188,8 +183,6 @@ class TinkerSession:
         # Iterations a previous process finished before this one started (0
         # when fresh); see the class docstring.
         self.step_offset = 0
-        # Optimizer steps a previous process finished (0 when fresh).
-        self.version_offset = 0
         # How many times this run has been resumed (0 in a fresh process).
         self.resumes = 0
         # Every sampler snapshot of this session, oldest first:
@@ -227,7 +220,6 @@ class TinkerSession:
         if state_path:
             self.step_offset = int(marker.get("step", 0))
             self.completed_steps = int(marker.get("optimizer_steps", 0))
-            self.version_offset = self.completed_steps
             self.resumes = int(marker.get("resumes", 0)) + 1
             self.resumable_state_path = state_path
             for key, expected in (("base_model", self.base_model), ("lora_rank", self.lora_rank)):
@@ -411,8 +403,8 @@ class TinkerSession:
         if grad_norm is not None:
             metrics["grad_norm"] = grad_norm
 
-        # Both trainers take every optimizer step through this method, so
-        # counting and checkpointing here covers sync and async alike.
+        # Every optimizer step goes through this method, so counting and
+        # checkpointing covers every update.
         self.completed_steps += 1
         await self._maybe_checkpoint()
         self.update_seconds += time.monotonic() - started
@@ -486,13 +478,11 @@ class TinkerSession:
     def _snapshot_name(self, name: str) -> str:
         """The name a sampler snapshot is saved under on the server.
 
-        Trainers name snapshots relative to their own loop: the sync trainer
-        `step_000000`, `step_000001`, ... (iterations) and the async trainer
-        `v0`, `v1`, ... (updates). A resumed process counts from 0 again, so
-        the offsets restore absolute numbers: `step_(\\d+)` gets `step_offset`
-        added and `v(\\d+)` gets `version_offset` added. A run resumed at
-        iteration 40 after 38 updates saves the trainer's `step_000001` as
-        `step_000041` and its `v1` as `v39`.
+        Trainers name snapshots relative to their own loop:
+        `step_000000`, `step_000001`, ... (iterations). A resumed process counts
+        from 0 again, so the offset restores absolute numbers: step numbers get
+        `step_offset` added. A run resumed at iteration 40 saves the trainer's
+        `step_000001` as `step_000041`.
 
         When `resumes > 0`, every name of the process then gets
         `_r{resumes}` appended (`step_000041_r1`, `v39_r1`, `baseline_r1`):
@@ -505,7 +495,6 @@ class TinkerSession:
         """
         for pattern, prefix, offset in (
             (r"step_(\d+)", "step_", self.step_offset),
-            (r"v(\d+)", "v", self.version_offset),
         ):
             match = re.fullmatch(pattern, name)
             if match and offset:

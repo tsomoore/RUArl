@@ -27,6 +27,9 @@ pairs CPU simulation with batched GPU inference. At a root, `branch_tabletop.py`
 copies the frozen state into four worlds, forces two suffix continuations per
 action, computes utility differences, and sends only root credit to the policy.
 `scripts/preserve.py` adds normal-start reference KL and optional cue memory.
+The main method is deliberately synchronous: all four suffixes at a root share
+one frozen policy version. Async GRPO was removed from the active package for
+that reason; see `docs/design-decisions.md`.
 
 `scottyrl/agents`, `scottyrl/envs`, `scottyrl/train`, `scottyrl/types.py` and
 `scottyrl/config.py` provide the generic agent/RL interfaces. The current
@@ -67,9 +70,12 @@ a separate environment with PyTorch, `transformers==4.57.6`, `peft==0.18.1`,
   `scripts/preserve.py`: main Qwen experiments and diagnostics.
 - `tests/test_tabletop*.py`, `tests/test_counterfactual.py`,
   `tests/test_preserve.py`, `tests/test_replay.py`: project checks.
+- `docs/design-decisions.md`: why the counterfactual method is synchronous and
+  which async components were archived.
 
 ## Archived Materials
 
 `legacy/course/` contains the original CMU 11-768 ScottyRL course handout,
 Number Search/TextCraft environments, Modal launchers and submission utilities.
+The course-stage async GRPO trainer and entry point are archived there as well.
 They are retained for attribution only and are not part of the current package.

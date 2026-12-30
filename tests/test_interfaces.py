@@ -17,7 +17,6 @@ from scottyrl.datagen import (
 from scottyrl.envs.base import Env
 from scottyrl.policy import MockPolicy
 from scottyrl.tinker_adapter import TinkerSession
-from scottyrl.train.async_grpo import AsyncGRPOTrainer
 from scottyrl.train.common import collect_group, groups_to_batch
 from scottyrl.train.sync import SyncTrainer
 from scottyrl.types import LLMCall, Observation, Task, TokenSequence, Trajectory
@@ -119,39 +118,3 @@ def test_public_signatures_unchanged():
     assert list(inspect.signature(SyncTrainer.train).parameters) == ["self"]
 
 
-def test_async_trainer_signatures():
-    """The async workflow exposes small member exercises with stable inputs."""
-    assert list(inspect.signature(AsyncGRPOTrainer).parameters) == [
-        "session",
-        "env_factory",
-        "train_tasks",
-        "val_tasks",
-        "model_cfg",
-        "train_cfg",
-        "logger",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.generate_group).parameters) == [
-        "self",
-        "task_id",
-        "policy",
-        "version",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.rollout_worker).parameters) == [
-        "self",
-        "results",
-        "task_iter",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.collect_fresh_batch).parameters) == [
-        "self",
-        "results",
-        "stats",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.update).parameters) == [
-        "self",
-        "batch",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.evaluate_now).parameters) == [
-        "self",
-        "policy",
-    ]
-    assert list(inspect.signature(AsyncGRPOTrainer.train).parameters) == ["self"]

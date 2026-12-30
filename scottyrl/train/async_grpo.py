@@ -1,21 +1,17 @@
-"""Asynchronous / off-policy GRPO. *** STUDENT IMPLEMENTATION FILE ***
+"""Asynchronous / off-policy GRPO.
 
-Part 3 of the assignment turns the synchronous trainer into a small
-producer-consumer system:
+The synchronous trainer is extended into a small producer-consumer system:
 
   rollout workers  ->  bounded queue  ->  learner
           (rollouts and updates overlap in time)
 
-Rollouts therefore may come from an older policy snapshot.  Each result
+Rollouts may therefore come from an older policy snapshot. Each result
 records the version that generated it so the learner can reject data that is
 too stale; importance weighting handles the accepted off-policy data.
 
 ``AsyncGRPOTrainer`` owns both the Tinker dependencies and the orchestration.
-That makes its relationship to ``SyncTrainer`` visible without using callback
-closures or a second object for mutable policy state.  Methods marked
-"given helpers" own infrastructure such as policy publication and logging.
-Methods marked "student helpers" are the producer, consumer, update, and
-evaluation exercises.
+Methods in the "training helpers" section implement the producer, consumer,
+update and evaluation paths.
 
 Queue reference: https://docs.python.org/3/library/asyncio-queue.html
 An ``asyncio.Queue`` with ``maxsize > 0`` is bounded.  ``await put(...)``
@@ -25,15 +21,16 @@ pauses a consumer while it is empty.
 
 from __future__ import annotations
 
-import asyncio  # noqa: F401  (student dependency)
-import itertools  # noqa: F401  (student dependency)
+import asyncio
+import itertools
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from scottyrl.agents.base import Agent
 from scottyrl.config import ModelConfig, TrainConfig
 from scottyrl.envs.base import Env
-from scottyrl.evaluate import evaluate_policy  # noqa: F401  (student dependency)
+from scottyrl.evaluate import evaluate_policy
 from scottyrl.metrics import (
     MetricsLogger,
     pass_at_k,
@@ -43,10 +40,8 @@ from scottyrl.metrics import (
 from scottyrl.policy import TinkerPolicy, load_chat_template
 from scottyrl.rollout import rollout_phase
 from scottyrl.tinker_adapter import TinkerSession
-from scottyrl.train.common import (  # noqa: F401  (student dependencies)
-    collect_group,
-    groups_to_batch,
-)
+from scottyrl.train.common import collect_group, groups_to_batch
+from scottyrl.train.replay import FailureReplay
 from scottyrl.types import Task, TokenSequence
 
 
@@ -64,6 +59,7 @@ class GroupResult:
     policy_version: int
     sequences: list[TokenSequence]
     rewards: list[float] = field(default_factory=list)
+    physics_steps: int = 0
 
 
 class AsyncGRPOTrainer:
@@ -97,10 +93,17 @@ class AsyncGRPOTrainer:
             raise ValueError("train_tasks must not be empty")
 
         self.tasks_by_id = {task.id: task for task in train_tasks}
+        if len(self.tasks_by_id) != len(train_tasks):
+            raise ValueError("Async tasks must have unique ids")
+        if train_cfg.algo not in {"grpo", "turn_grpo"}:
+            raise ValueError("Async training requires grpo or turn_grpo")
+        self.replay = (FailureReplay(train_tasks, train_cfg.group_size, train_cfg.algo, train_cfg.seed)
+                       if train_cfg.adaptive_replay else None)
+        self._group_counts: Counter[str] = Counter()
         self.policy: TinkerPolicy | None = None
         self.version = 0
 
-    # ------------------------------------------------------ given helpers --
+    # ------------------------------------------------- infrastructure helpers --
 
     def make_policy(self, sampling_client) -> TinkerPolicy:
         """Wrap a sampling client in a TinkerPolicy (given)."""
@@ -215,7 +218,9 @@ class AsyncGRPOTrainer:
             **sequence_batch_stats(sequences),
             "policy_version": self.absolute_version(self.version),
             "loss_fn_is_iw": int(self.cfg.loss_fn != "cross_entropy"),
+            **self._group_counts,
         }
+        self._group_counts.clear()
         if not sequences:
             record["skipped"] = 1
         try:
@@ -261,7 +266,7 @@ class AsyncGRPOTrainer:
             metrics = await self.evaluate_now(policy)
         self.record_evaluation(step, metrics, policy_version=version)
 
-    # ---------------------------------------------------- student helpers --
+    # ---------------------------------------------------- training helpers --
 
     async def generate_group(
         self,
@@ -274,7 +279,7 @@ class AsyncGRPOTrainer:
         Look the id up in ``self.tasks_by_id`` first; an unknown id raises
         KeyError (or ValueError) before any rollout starts.  Run the rollouts
         with the module-level ``collect_group`` (imported at the top of this
-        file; the graders substitute it) as ``collect_group(policy, task,
+        file; tests may substitute it) as ``collect_group(policy, task,
         self.env_factory, self.cfg.group_size, agent_cls=self.agent_cls())``,
         compute GRPO advantages within the group (``groups_to_batch([group],
         method="grpo")`` or ``compute_group_advantages``), and return a
@@ -291,8 +296,13 @@ class AsyncGRPOTrainer:
         describe the snapshot captured by a rollout worker.  Do not replace
         them with whatever happens to be current after rollout work awaits.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        task = self.tasks_by_id[task_id]
+        group = await collect_group(
+            policy, task, self.env_factory, self.cfg.group_size, agent_cls=self.agent_cls()
+        )
+        sequences, _ = groups_to_batch([group], method=self.cfg.algo)
+        ticks = sum(traj.info.get("physics_steps", 0) for traj in group)
+        return GroupResult(task_id, version, sequences, [traj.reward for traj in group], ticks)
 
     async def rollout_worker(
         self,
@@ -307,8 +317,10 @@ class AsyncGRPOTrainer:
 
         Do not catch errors here, let them propagate.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        for task_id in task_iter:
+            policy, version = self.active_policy()
+            group = await self.generate_group(task_id, policy, version)
+            await results.put(group)
 
     async def collect_fresh_batch(
         self,
@@ -328,8 +340,24 @@ class AsyncGRPOTrainer:
         ``tasks_per_batch`` groups per step and lets degenerate ones
         contribute no sequences.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        batch = []
+        stats.setdefault("groups_dropped_stale", 0)
+        while len(batch) < self.cfg.groups_per_batch:
+            group = await results.get()
+            task = self.tasks_by_id.get(group.task_id)
+            difficulty = task.info.get("difficulty") if task else None
+            stale = self.version - group.policy_version > self.cfg.max_staleness
+            if difficulty:
+                key = "stale" if stale else "accepted"
+                self._group_counts[f"groups_{key}/{difficulty}"] += 1
+            if stale:
+                stats["groups_dropped_stale"] += 1
+            else:
+                if self.replay:
+                    self.replay.record(group.task_id, group.rewards, group.physics_steps,
+                                       bool(group.sequences))
+                batch.append(group)
+        return batch
 
     async def update(self, batch: list[GroupResult]) -> dict:
         """Run one optimizer step on the training sequences of every group
@@ -344,8 +372,10 @@ class AsyncGRPOTrainer:
         (the given ``record_training``) belong to ``train()``, not to this
         method.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        sequences = [seq for group in batch for seq in group.sequences]
+        return await self.session.train_step(
+            sequences, loss_fn=self.cfg.loss_fn, lr=self.cfg.lr, grad_clip_norm=self.cfg.grad_clip_norm
+        )
 
     async def evaluate_now(self, policy: TinkerPolicy) -> dict:
         """Evaluate ``policy`` on held-out validation tasks.
@@ -354,15 +384,17 @@ class AsyncGRPOTrainer:
         validation tasks, using the agent class from cfg.  The
         ``evaluate_policy`` helper imported at the top of this file does
         the work; call that module-level name directly rather than
-        re-importing it, since the graders substitute it.
+        re-importing it, since tests may substitute it.
 
         Returns: the raw metrics dict from the evaluation.  Prefixing keys
         with "eval/" and logging are handled by the given
         ``run_evaluation`` and ``record_evaluation``.  The entry script
         also calls this method for the step-0 baseline.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        return await evaluate_policy(
+            policy, self.val_tasks[:self.cfg.eval_tasks], self.env_factory,
+            k=self.cfg.eval_k, agent_cls=self.agent_cls(),
+        )
 
     # ------------------------------------------------------------- driver --
 
@@ -411,7 +443,7 @@ class AsyncGRPOTrainer:
 
         Return a dict with exactly these three keys: ``train_steps``,
         ``groups_consumed`` and ``groups_dropped_stale`` (the entry script
-        prints it; the graders compare it for equality).  ``train_steps``
+        prints it; tests compare it for equality).  ``train_steps``
         counts learner iterations, skipped ones included (``self.version``
         is the number of actual updates).  Consumed means accepted into a
         learner batch, degenerate or not; a stale dequeue counts only as
@@ -420,5 +452,34 @@ class AsyncGRPOTrainer:
         See the module-level Queue notes and the official task-cancellation
         guidance: https://docs.python.org/3/library/asyncio-task.html#task-cancellation
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        stats = {"train_steps": 0, "groups_consumed": 0, "groups_dropped_stale": 0}
+        results = asyncio.Queue(maxsize=self.cfg.queue_capacity)
+        task_ids = ((self.replay.draw()[0].id for _ in itertools.count()) if self.replay
+                    else itertools.cycle(self.tasks_by_id))
+        await self.publish_policy(0)
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                workers = [
+                    tasks.create_task(self.rollout_worker(results, task_ids))
+                    for _ in range(self.cfg.num_workers)
+                ]
+                for step in range(1, self.cfg.num_steps + 1):
+                    batch = await self.collect_fresh_batch(results, stats)
+                    stats["groups_consumed"] += len(batch)
+                    metrics = {}
+                    if any(group.sequences for group in batch):
+                        metrics = await self.update(batch)
+                        await self.publish_policy(self.version + 1)
+                    self.record_training(step, batch, metrics)
+                    stats["train_steps"] = step
+                    if self.eval_due(step):
+                        policy, version = self.active_policy()
+                        tasks.create_task(self.run_evaluation(policy, version, step))
+                # Normal exit waits for all evaluations but not infinite producers.
+                for worker in workers:
+                    worker.cancel()
+        except ExceptionGroup as errors:
+            # TaskGroup has cancelled and joined all siblings. Preserve the
+            # original exception type and identity at the trainer boundary.
+            raise errors.exceptions[0] from None
+        return stats

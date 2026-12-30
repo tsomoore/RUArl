@@ -1,8 +1,7 @@
-"""Logging and automated sanity checks (given).
+"""Logging and automated sanity checks.
 
 MetricsLogger writes one JSON line per training step to `runs/*.jsonl`
-(these files are part of your submission; graders run automated checks on
-them) and, optionally, mirrors everything to Weights & Biases.
+and, optionally, mirrors everything to Weights & Biases.
 
 To enable wandb: `pip install wandb`, `export WANDB_API_KEY=...` (or
 `wandb login`), and set `train.wandb_project` in your config (or pass
@@ -28,8 +27,7 @@ a step directory holds depends on the trainer:
     the evaluation rollouts of the evaluation scheduled at that step, even
     though that evaluation finishes later.
 
-These are part of your submission; they are what you (and the graders)
-inspect when a run behaves oddly at a particular step.
+Inspect these when a run behaves oddly at a particular step.
 
 Resuming: a resumed run continues from its last checkpoint. Records and
 transcripts of steps after that checkpoint (logged by the crashed process)
@@ -78,7 +76,7 @@ class MetricsLogger:
     arguments are ignored when wandb is not enabled.
 
     Every training record also gets timing metrics for the interval since
-    the previous training record (see "Timing Metrics" in ASSIGNMENT.md):
+    the previous training record (see the timing fields documented here):
 
       step_time_s          wall-clock length of the interval. The first
                            interval starts at the last record logged before
@@ -282,6 +280,9 @@ class MetricsLogger:
                 "train/abandoned_episodes": abandoned,
                 **self._timing_metrics(now),
             }
+            if "train/num_groups" in metrics and metrics["train/step_time_s"] > 0:
+                valid = metrics["train/num_groups"] - metrics.get("train/num_degenerate_groups", 0)
+                metrics["train/valid_groups_per_hour"] = 3600 * valid / metrics["train/step_time_s"]
             if 2 * abandoned > total:
                 print(
                     f"[sanity] step {step}: {abandoned} of {total} training episodes were "
@@ -289,7 +290,7 @@ class MetricsLogger:
                     "context window before spending more compute"
                 )
         # "time" (epoch seconds) makes wall-clock-per-step analysis possible
-        # from the logs alone; Part 3/4 of the assignment needs it.
+        # from the logs alone; the async and stale-rollout diagnostics use it.
         record = {"step": step, "time": now, **metrics}
         if self._f:
             self._f.write(json.dumps(record) + "\n")

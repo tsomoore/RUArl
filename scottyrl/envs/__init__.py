@@ -1,17 +1,15 @@
-"""Environment registry (given)."""
+"""Environment registry for RUA-RL."""
 
 from __future__ import annotations
 
 from typing import Callable
 
 from scottyrl.envs.base import Env
-from scottyrl.envs.number_search import NumberSearchEnv
-from scottyrl.envs.textcraft import TextCraftEnv
+from scottyrl.envs.tabletop import TabletopEnv
 from scottyrl.types import Task
 
 ENV_REGISTRY: dict[str, type[Env]] = {
-    "number_search": NumberSearchEnv,
-    "textcraft": TextCraftEnv,
+    "tabletop": TabletopEnv,
 }
 
 

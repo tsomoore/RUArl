@@ -1,4 +1,4 @@
-"""Base agent interface (given).
+"""Base agent interface.
 
 An Agent owns its own context/state and a Policy; the rollout loop just
 shuttles observations and actions between the agent and the env:

@@ -1,4 +1,4 @@
-"""XMLToolCallAgent: the default single-tool-call-per-turn agent (given).
+"""XMLToolCallAgent: the default single-tool-call-per-turn agent.
 
 The agent talks to the model through its chat template. It keeps the
 episode as a list of chat messages

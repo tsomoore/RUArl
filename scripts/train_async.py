@@ -1,10 +1,8 @@
-"""Entry point for asynchronous training (Parts 3-5, given).
+"""Entry point for asynchronous training.
 
-Examples:
-  python scripts/train_async.py --config configs/p3_number_search_async.yaml
-  python scripts/train_async.py --config configs/p43_number_search_async_stale4_noiw.yaml
-  python scripts/train_async.py --config configs/p5_textcraft_grpo.yaml \
-      --set train.lr=2e-5
+Example:
+  python scripts/train_async.py --config configs/tabletop_turn_grpo.yaml \
+      --set train.lr=1e-5
 """
 
 from __future__ import annotations
@@ -82,7 +80,7 @@ async def main() -> None:
         logger,
     )
     try:
-        # Step-0 baseline (given): evaluate the untrained policy before any
+        # Step-0 baseline: evaluate the untrained policy before any
         # update, so the eval curve starts from a real baseline instead of
         # first appearing at cfg.eval_every. These are the same weights
         # train() publishes as version 0, hence policy_version=0. train()
@@ -105,7 +103,7 @@ async def main() -> None:
         logger.log(cfg.num_steps, {f"summary/{key}": value for key, value in stats.items()})
     finally:
         # What this run saved on the Tinker service (sampler snapshots and
-        # resumable state); packaging and grading read final_sampler_path.
+        # resumable state); reporting reads final_sampler_path.
         write_checkpoints_manifest(session, cfg.run_name, checkpoints_manifest_path(cfg))
         logger.close()
 

@@ -1,40 +1,63 @@
-"""Advantage estimation. *** STUDENT IMPLEMENTATION FILE ***
-
-Implement `compute_group_advantages` exactly to this contract; the grading
-suite calls it directly.
-"""
+"""Outcome and turn-level group baselines (no within-group std normalization)."""
 
 from __future__ import annotations
 
 from typing import Sequence
 
+from scottyrl.types import Trajectory
+
 
 def compute_group_advantages(
-    rewards: Sequence[float],
-    method: str = "grpo",
+    rewards: Sequence[float], method: str = "grpo"
 ) -> list[float] | None:
-    """Compute per-trajectory advantages for a group of rollouts of one task.
+    if method == "reinforce":
+        return [float(r) for r in rewards]
+    if method != "grpo":
+        raise ValueError(f"Unknown advantage method: {method}")
+    if len(rewards) < 2:
+        raise ValueError("GRPO requires at least two rollouts per group")
+    if all(r == rewards[0] for r in rewards):
+        return None
+    mean = sum(rewards) / len(rewards)
+    return [r - mean for r in rewards]
 
-    Contract:
-      - method="reinforce": each trajectory's advantage is its raw episode
-        reward, no baseline. (Used with group size 1.)
-      - method="grpo": group-relative advantages, each trajectory's reward
-        minus the mean reward of its group. Requires a group of at least 2
-        (raise ValueError otherwise). If every reward in the group is
-        identical, the group is *degenerate*: the centered advantages would
-        be zero everywhere, so there is no learning signal; return None so
-        the caller can skip the whole group. Note, we do not divide by the 
-        std dev of the group rewards (similar to DR. GRPO)
-      - Any other method: raise ValueError.
 
-    Returns: a plain Python list of floats aligned with `rewards` (same
-    length and order), or None for a degenerate GRPO group. "Identical"
-    means exactly equal rewards (no tolerance).
+def compute_turn_advantages(group: list[Trajectory]) -> list[list[float]] | None:
+    """Add a local progress contrast to terminal GRPO, once per decision.
 
-    A note on naming: this is the group-mean baseline WITHOUT the per-group
-    std-dev normalization of the original GRPO paper (i.e. the Dr.GRPO
-    variant, which drops the std term to avoid biasing updates by group
-    difficulty). See the handout's background section.
+    At turn t compare only with rollouts still acting at t. The local term
+    is bounded by 0.25 for unit progress deltas of the same sign. A lone
+    survivor keeps its outcome advantage. This is an auxiliary objective,
+    not a change to the success predicate or a policy-invariance claim.
     """
-    # TODO(student): implement this function.
-    raise NotImplementedError
+    turn_values = turn_credits([traj.reward for traj in group],
+                               [[delta for _, delta in traj.turns] for traj in group])
+    result = []
+    for traj, values in zip(group, turn_values, strict=True):
+        credits: list[float] = []
+        for (end, _), advantage in zip(traj.turns, values, strict=True):
+            if not len(credits) < end <= len(traj.calls):
+                raise ValueError("Invalid turn boundary")
+            credits.extend([advantage] * (end - len(credits)))
+        if len(credits) != len(traj.calls):
+            raise ValueError("Turn credit requires recorded boundaries for every call")
+        result.append(credits)
+    return result if any(map(any, result)) else None
+
+
+def turn_credits(rewards: list[float], deltas: list[list[float]]) -> list[list[float]]:
+    """Center progress across all active turns, including scripted motion."""
+    outcome = compute_group_advantages(rewards) or [0.0] * len(rewards)
+    means: list[float] = []
+    counts: list[int] = []
+    for row in deltas:
+        for i, delta in enumerate(row):
+            if i == len(means):
+                means.append(0.0)
+                counts.append(0)
+            counts[i] += 1
+            # Repeated identical non-binary floats must still center to exact zero.
+            means[i] += (delta - means[i]) / counts[i]
+
+    return [[base + 0.25 * (delta - means[i]) for i, delta in enumerate(row)]
+            for row, base in zip(deltas, outcome, strict=True)]

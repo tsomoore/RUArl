@@ -1,4 +1,4 @@
-"""Run one episode of agent <-> environment interaction (given)."""
+"""Run one episode of agent <-> environment interaction."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ from scottyrl.envs.base import Env
 from scottyrl.types import Trajectory
 
 # Completed episodes waiting to be written to disk. `MetricsLogger` drains this
-# on every log() call; it is the only given component that knows the current
+# on every log() call; it is the only component that knows the current
 # training step, which is what the on-disk layout is keyed by. Buffering here
-# keeps run_episode's signature (and the student-facing trainers) unchanged.
+# keeps run_episode's signature unchanged.
 #
 # Each entry: (phase, step_tag, policy_version, task, tool_docs, reward,
 # num_steps, turns). `phase` and `step_tag` come from the enclosing
@@ -106,11 +106,23 @@ def _turn_record(action, agent) -> dict:
 
 
 async def run_episode(agent: Agent, env: Env) -> Trajectory:
+    try:
+        return await _interact(agent, env)
+    finally:
+        try:
+            await agent.close()
+        finally:
+            await env.close()
+
+
+async def _interact(agent: Agent, env: Env) -> Trajectory:
     started = time.time()
     obs = await env.reset()
-    await agent.reset(env.task, env.tool_docs)
+    await agent.reset(env.agent_task, env.tool_docs)
 
     turns: list[dict] = []
+    progress = env.progress
+    boundaries: list[tuple[int, float]] = []
     num_steps = 0
     stop_reason: str | None = None
     # The env terminates the episode at task.max_steps; no extra slack (issue #5).
@@ -137,32 +149,35 @@ async def run_episode(agent: Agent, env: Env) -> Trajectory:
             break
         record = _turn_record(action, agent)
         obs = await env.step(action.tool_call)
-        record.update(env=obs.text, reward=obs.reward, done=obs.done)
+        current = env.progress
+        delta = current - progress
+        progress = current
+        boundaries.append((len(agent.llm_calls), delta))
+        record.update(env=obs.text, reward=obs.reward, done=obs.done,
+                      progress_delta=delta, physics_steps=env.physics_steps)
         turns.append(record)
         num_steps += 1
         if obs.done:
             break
 
-    await agent.close()
-    await env.close()
-
     reward = 0.0 if stop_reason is not None else obs.reward
+    info = {"stop_reason": stop_reason} if stop_reason is not None else {}
+    if env.physics_steps:
+        info["physics_steps"] = env.physics_steps
 
-    # Never let bookkeeping break a rollout.
-    try:
-        phase, step_tag = _PHASE.get()
+    phase, step_tag = _PHASE.get()
+    if phase != "offline":
         policy_version = getattr(getattr(agent, "policy", None), "version", None)
         PENDING_TRAJECTORIES.append(
             (phase, step_tag, policy_version, env.task, env.tool_docs, reward, num_steps, turns)
         )
         EPISODE_TIMES.append((phase, started, time.time()))
-    except Exception:
-        pass
 
     return Trajectory(
         task=env.task,
         calls=list(agent.llm_calls),
         reward=reward,
         num_steps=num_steps,
-        info={"stop_reason": stop_reason} if stop_reason is not None else {},
+        info=info,
+        turns=boundaries,
     )

@@ -1,22 +1,19 @@
-"""Synchronous RL training loop. *** STUDENT IMPLEMENTATION FILE ***
+"""Synchronous RL training loop.
 
-Parts 1 & 2 of the assignment. The same loop handles REINFORCE
-(algo="reinforce", group_size=1) and GRPO (algo="grpo", group_size>=2); the
-only difference is the advantage computation you already wrote.
-
-The trainer is split into small helper methods with fixed signatures (the
-grading suite calls them individually); `train()` composes them.
+The same loop handles REINFORCE (algo="reinforce", group_size=1) and GRPO
+(algo="grpo", group_size>=2). The trainer is split into small helper methods
+with fixed signatures; `train()` composes them.
 """
 
 from __future__ import annotations
 
-import asyncio  # noqa: F401  (student dependency)
 import random
 from collections.abc import Callable
 
+from scottyrl.advantages import compute_turn_advantages
 from scottyrl.config import ModelConfig, TrainConfig
 from scottyrl.envs.base import Env
-from scottyrl.evaluate import evaluate_policy  # noqa: F401  (student dependency)
+from scottyrl.evaluate import evaluate_policy
 from scottyrl.metrics import (
     MetricsLogger,
     pass_at_k,
@@ -25,7 +22,8 @@ from scottyrl.metrics import (
 )
 from scottyrl.policy import TinkerPolicy, load_chat_template
 from scottyrl.tinker_adapter import TinkerSession
-from scottyrl.train.common import collect_group, groups_to_batch  # noqa: F401  (student dependency)
+from scottyrl.train.common import collect_group, gather_rollouts, groups_to_batch
+from scottyrl.train.replay import FailureReplay
 from scottyrl.types import Task, TokenSequence, Trajectory
 
 
@@ -48,8 +46,10 @@ class SyncTrainer:
         self.cfg = train_cfg
         self.logger = logger
         self.rng = random.Random(train_cfg.seed)
+        self.replay = (FailureReplay(train_tasks, train_cfg.group_size, train_cfg.algo, train_cfg.seed)
+                       if train_cfg.adaptive_replay else None)
 
-    # ------------------------------------------------------ given helpers --
+    # ------------------------------------------------- infrastructure helpers --
 
     def make_policy(self, sampling_client) -> TinkerPolicy:
         """Wrap a sampling client in a TinkerPolicy (given)."""
@@ -153,7 +153,7 @@ class SyncTrainer:
             {f"eval/{key}": value for key, value in eval_metrics.items()},
         )
 
-    # ---------------------------------------------------- student helpers --
+    # ---------------------------------------------------- training helpers --
 
     async def collect_batch(self, policy) -> list[list[Trajectory]]:
         """Collect one training batch of trajectory groups.
@@ -166,8 +166,13 @@ class SyncTrainer:
 
         Returns: list of groups - one group (list of Trajectory) per sampled task.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        tasks = (self.replay.draw(self.cfg.tasks_per_batch) if self.replay
+                 else self.rng.sample(self.train_tasks, self.cfg.tasks_per_batch))
+        agent_cls = self.agent_cls()
+        return await gather_rollouts(
+            collect_group(policy, task, self.env_factory, self.cfg.group_size, agent_cls=agent_cls)
+            for task in tasks
+        )
 
     def build_batch(
         self, groups: list[list[Trajectory]]
@@ -179,8 +184,15 @@ class SyncTrainer:
         `groups_to_batch`. `train()` hands both to the given
         `record_training`, which merges `stats` into the step's record.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        batch = groups_to_batch(groups, method=self.cfg.algo)
+        if self.replay:
+            for group in groups:
+                rewards = [t.reward for t in group]
+                valid = (compute_turn_advantages(group) is not None if self.cfg.algo == "turn_grpo"
+                         else min(rewards) != max(rewards))
+                ticks = sum(t.info.get("physics_steps", 0) for t in group)
+                self.replay.record(group[0].task.id, rewards, ticks, valid)
+        return batch
 
     async def update(self, seqs: list[TokenSequence]) -> dict:
         """Run one optimizer step on `seqs` through the session:
@@ -190,8 +202,9 @@ class SyncTrainer:
         `train()` hands it to the given `record_training`; do not log it
         here.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        return await self.session.train_step(
+            seqs, loss_fn=self.cfg.loss_fn, lr=self.cfg.lr, grad_clip_norm=self.cfg.grad_clip_norm
+        )
 
     async def evaluate_now(self, policy) -> dict:
         """Held-out evaluation of `policy`: the first cfg.eval_tasks
@@ -202,8 +215,10 @@ class SyncTrainer:
         `record_evaluation` owns the "eval/" prefix and the logging; the
         entry script also calls this method for the step-0 baseline.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        return await evaluate_policy(
+            policy, self.val_tasks[:self.cfg.eval_tasks], self.env_factory,
+            k=self.cfg.eval_k, agent_cls=self.agent_cls(),
+        )
 
     # ------------------------------------------------------------- driver --
 
@@ -237,5 +252,15 @@ class SyncTrainer:
             you by scripts/train_sync.py before train() is called; you only
             handle the periodic evaluations.
         """
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        policy = self.make_policy(await self.session.new_sampling_client("step_000000"))
+        for step in range(1, self.cfg.num_steps + 1):
+            groups = await self.collect_batch(policy)
+            sequences, stats = self.build_batch(groups)
+            metrics = {}
+            if sequences:
+                metrics = await self.update(sequences)
+                client = await self.session.new_sampling_client(f"step_{step:06d}")
+                policy = self.make_policy(client)
+            self.record_training(step, groups, sequences, stats, metrics)
+            if self.eval_due(step):
+                self.record_evaluation(step, await self.evaluate_now(policy))

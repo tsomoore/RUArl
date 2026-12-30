@@ -1,5 +1,5 @@
 """Policies: things that render a conversation to text, tokenize text, and
-map prompt tokens to sampled completions (given).
+map prompt tokens to sampled completions.
 
 `TinkerPolicy` wraps a Tinker sampling client (used for real training runs).
 `CompletionsServerPolicy` samples from an OpenAI-compatible `/v1/completions`
@@ -198,20 +198,17 @@ class TinkerPolicy(ChatTemplatePolicy):
 class CompletionsServerPolicy(ChatTemplatePolicy):
     """Samples from an OpenAI-compatible `/v1/completions` server (vLLM, SGLang).
 
-    This is how graders evaluate the Part 5 adapter you export to the
-    Hugging Face Hub (`scripts/export_checkpoint.py`), and how you can
-    evaluate it yourself before submitting. Serve the base model with the
-    adapter, then run `scripts/evaluate_checkpoint.py --server --model`:
+    This supports evaluating an exported adapter served by vLLM or SGLang:
 
       vllm serve Qwen/Qwen3.5-4B --enable-lora --max-lora-rank 32 \
-          --lora-modules a3=<hf_model_id>
+          --lora-modules rua=<adapter_id>
       # SGLang names the adapter in the model field as base:adapter:
       python -m sglang.launch_server --model-path Qwen/Qwen3.5-4B \
-          --enable-lora --lora-paths a3=<hf_model_id> --max-lora-rank 32
+          --enable-lora --lora-paths rua=<adapter_id> --max-lora-rank 32
 
     `base_url` is the server's API root (`http://localhost:8000/v1`) and
-    `model` the name the server knows the adapter by (`a3` for the vLLM
-    line above, `Qwen/Qwen3.5-4B:a3` for SGLang). `api_key`, when the
+    `model` the name the server knows the adapter by (`rua` for the vLLM
+    line above, `Qwen/Qwen3.5-4B:rua` for SGLang). `api_key`, when the
     server requires one, defaults to `OPENAI_API_KEY` or `VLLM_API_KEY`
     from the environment. The rendering arguments are those of
     `ChatTemplatePolicy`; use the same config as the training run so

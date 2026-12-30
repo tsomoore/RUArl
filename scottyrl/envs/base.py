@@ -1,4 +1,4 @@
-"""Base environment interface (given).
+"""Base environment interface.
 
 The Env API is fully async so that richer environments (remote services,
 concurrent sub-environments, forked subagent state, ...) can be added later
@@ -24,6 +24,11 @@ class Env(ABC):
         self._done = False
 
     @property
+    def agent_task(self) -> Task:
+        """Override for environments with private simulator state in the task."""
+        return self.task
+
+    @property
     @abstractmethod
     def tool_docs(self) -> str:
         """Human-readable tool documentation injected into the system prompt."""
@@ -35,6 +40,16 @@ class Env(ABC):
     @abstractmethod
     async def apply(self, call: ToolCall) -> Observation:
         """Apply a parsed tool call. Budget accounting is handled by `step`."""
+
+    @property
+    def progress(self) -> float:
+        """Training-only verifier potential; never passed to the agent."""
+        return 0.0
+
+    @property
+    def physics_steps(self) -> int:
+        """Simulator ticks since reset, excluding initialization and replay."""
+        return 0
 
     async def _reset_state(self) -> None:
         """Hook for subclasses with mutable state."""

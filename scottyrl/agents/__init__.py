@@ -1,4 +1,4 @@
-"""Agent registry (given). Add new agent classes here."""
+"""Agent registry. Add new agent classes here."""
 
 from __future__ import annotations
 

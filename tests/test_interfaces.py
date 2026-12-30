@@ -1,10 +1,8 @@
-"""Interface/shape checks (given) for the functions YOU implement.
+"""Interface and shape checks for the public training primitives.
 
-These tests only verify signatures, return types, and basic shapes; they
-tell you your code is *pluggable*, not that it is *correct*. Correctness is
-graded by a hidden test suite (and by whether your training runs actually
-learn). They will fail with NotImplementedError until you implement the
-corresponding file.
+These tests verify signatures, return types, and basic shapes. They confirm
+the components are pluggable; project behavior is covered by the tabletop and
+counterfactual tests.
 """
 
 import asyncio
@@ -16,13 +14,13 @@ from scottyrl.datagen import (
     stitch_trajectory,
     trajectory_to_training_sequences,
 )
-from scottyrl.envs.number_search import NumberSearchEnv
+from scottyrl.envs.base import Env
 from scottyrl.policy import MockPolicy
 from scottyrl.tinker_adapter import TinkerSession
 from scottyrl.train.async_grpo import AsyncGRPOTrainer
 from scottyrl.train.common import collect_group, groups_to_batch
 from scottyrl.train.sync import SyncTrainer
-from scottyrl.types import LLMCall, Task, TokenSequence, Trajectory
+from scottyrl.types import LLMCall, Observation, Task, TokenSequence, Trajectory
 
 REQUIRED_BATCH_STATS = {
     "num_groups",
@@ -61,13 +59,23 @@ def test_datagen_shapes():
     assert isinstance(seqs, list) and all(isinstance(s, TokenSequence) for s in seqs)
 
 
+class EchoEnv(Env):
+    @property
+    def tool_docs(self) -> str:
+        return "echo(value): return the value."
+
+    async def initial_observation(self) -> str:
+        return "ready"
+
+    async def apply(self, call) -> Observation:
+        return Observation(text=f"echo:{call.args[0]}", reward=1.0, done=True)
+
+
 def test_collect_group_shape():
-    task = Task(
-        goal="find", id="ns.0", max_steps=4, info={"low": 0, "high": 10, "target": 7}
-    )
-    policy = MockPolicy(["<tool>guess(7)</tool>"])
+    task = Task(goal="echo", id="echo.0", max_steps=4)
+    policy = MockPolicy(['<tool>echo("hello")</tool>'])
     trajs = asyncio.run(
-        collect_group(policy, task, lambda t: NumberSearchEnv(t), group_size=3)
+        collect_group(policy, task, lambda t: EchoEnv(t), group_size=3)
     )
     assert isinstance(trajs, list) and len(trajs) == 3
     assert all(isinstance(t, Trajectory) for t in trajs)
@@ -79,8 +87,8 @@ def test_groups_to_batch_shape():
     assert REQUIRED_BATCH_STATS <= set(stats)
 
 
-def test_student_signatures_unchanged():
-    """Graders call these exact signatures."""
+def test_public_signatures_unchanged():
+    """Entry points used by the scripts keep these signatures."""
     assert list(inspect.signature(compute_group_advantages).parameters) == [
         "rewards",
         "method",

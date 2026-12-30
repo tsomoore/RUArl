@@ -1,9 +1,7 @@
-"""Everything that touches the Tinker SDK lives here (given).
+"""Everything that touches the Tinker SDK lives here.
 
 If the Tinker API surface changes, this should be the only file that needs
-updating. Everything here is given except :meth:`TinkerSession.submit_update`,
-the one method students implement. See
-https://tinker-docs.thinkingmachines.ai for the API reference.
+updating. See https://tinker-docs.thinkingmachines.ai for the API reference.
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ from scottyrl.types import TokenSequence
 def to_tinker_datum(seq: TokenSequence, loss_fn: str, advantage_scale: float = 1.0):
     """Convert a TokenSequence to a tinker.Datum for the given loss function.
 
-    loss_fn choices used in this assignment:
+    loss_fn choices:
       "ppo": clipped importance-weighted policy gradient. This is the
           default for GRPO experiments and requires sampling logprobs.
       "importance_sampling": token loss -(pi_theta / pi_sample) * A.
@@ -113,7 +111,7 @@ def _grad_norm_from(optimizer_metrics: dict) -> float | None:
 
 
 def make_service_client():
-    """The Tinker service client (given).
+    """The Tinker service client.
 
     `TINKER_BASE_URL` in the environment selects a self-hosted
     Tinker-compatible server; unset means the hosted Tinker service. The SDK
@@ -203,7 +201,7 @@ class TinkerSession:
         # including the periodic resumable checkpoint) and saving sampler
         # snapshots in `new_sampling_client`. MetricsLogger turns the change
         # between training records into train/update_time_s and
-        # train/learner_wait_s (see "Timing Metrics" in ASSIGNMENT.md).
+        # train/learner_wait_s (see the timing fields in MetricsLogger).
         self.update_seconds = 0.0
         self.snapshot_seconds = 0.0
         # A checkpoint saved by train_step whose iteration has not been
@@ -309,7 +307,7 @@ class TinkerSession:
                 await asyncio.sleep(delay)
 
     async def submit_update(self, datums: list, loss_fn: str, lr: float, grad_clip_norm: float) -> tuple:
-        """*** STUDENT IMPLEMENTATION *** Submit one forward/backward pass and
+        """Submit one forward/backward pass and
         one optimizer step to the Tinker training client and return both
         results.
 
@@ -336,8 +334,10 @@ class TinkerSession:
         """
         import tinker
 
-        # TODO(student): implement this method.
-        raise NotImplementedError
+        params = tinker.AdamParams(learning_rate=lr, grad_clip_norm=grad_clip_norm)
+        forward = await self.training_client.forward_backward_async(datums, loss_fn=loss_fn)
+        optim = await self.training_client.optim_step_async(params)
+        return await forward.result_async(), await optim.result_async()
 
     async def train_step(
         self,
@@ -549,8 +549,7 @@ class TinkerSession:
     def checkpoints_manifest(self, run_name: str | None) -> dict:
         """What this session saved, for runs/{run_name}.checkpoints.json.
 
-        `final_sampler_path` is the last sampler snapshot (what Part 5 is
-        re-evaluated on); `resumable_state_path` is the last full state
+        `final_sampler_path` is the last sampler snapshot; `resumable_state_path` is the last full state
         checkpoint. Either is null when nothing of that kind was saved.
         `write_checkpoints_manifest` merges this with what earlier
         processes of a resumed run saved.

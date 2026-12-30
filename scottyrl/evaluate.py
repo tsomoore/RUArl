@@ -1,4 +1,4 @@
-"""Held-out evaluation: success rate and pass@k (given)."""
+"""Held-out evaluation: success rate and pass@k."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from scottyrl.envs.base import Env
 from scottyrl.metrics import pass_at_k
 from scottyrl.policy import Policy
 from scottyrl.rollout import current_phase, rollout_phase, run_episode
+from scottyrl.train.common import gather_rollouts
 from scottyrl.types import Task
 
 
@@ -30,26 +31,39 @@ async def evaluate_policy(
     engine well fed without crowding out training rollouts that share it."""
     sem = asyncio.Semaphore(concurrency)
 
-    async def one(task: Task) -> tuple[str, float, int, bool]:
+    async def one(task: Task) -> tuple[str, float, int, bool, int]:
         async with sem:
             traj = await run_episode(agent_cls(policy), env_factory(task))
-            return task.id, traj.reward, traj.num_steps, "stop_reason" in traj.info
+            return (task.id, traj.reward, traj.num_steps, "stop_reason" in traj.info,
+                    traj.info.get("physics_steps", 0))
 
     # Tag these rollouts so trajectory logs can distinguish eval from
     # training. A step tag already set by the caller (the async trainer's
     # run_evaluation) is kept, so the transcripts land in that step's
     # directory.
     with rollout_phase("eval", step=current_phase()[1]):
-        results = await asyncio.gather(*[one(task) for task in tasks for _ in range(k)])
+        results = await gather_rollouts(one(task) for task in tasks for _ in range(k))
 
     rewards_by_task: dict[str, list[float]] = {}
-    total_steps = abandoned = 0
-    for task_id, reward, steps, was_abandoned in results:
+    total_steps = abandoned = physics_steps = 0
+    for task_id, reward, steps, was_abandoned, ticks in results:
+        physics_steps += ticks
         rewards_by_task.setdefault(task_id, []).append(reward)
         total_steps += steps
         abandoned += was_abandoned
 
+    breakdown = {}
+    for task in tasks:
+        if "difficulty" in task.info:
+            condition = task.info["difficulty"]
+            breakdown.setdefault(condition, []).extend(rewards_by_task[task.id])
+    extra = {}
+    if breakdown:
+        extra["avg_physics_steps"] = physics_steps / len(results)
+        for condition, scores in breakdown.items():
+            extra[f"success_rate/{condition}"] = sum(r >= success_threshold for r in scores) / len(scores)
     return {
+        **extra,
         # Shared with the trainers' train-time records, so train/ and eval/
         # curves are computed by the same code. Raw rewards go in; the
         # success threshold is applied once, inside pass_at_k.

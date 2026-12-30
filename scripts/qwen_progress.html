@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RUA-RL · 实验进度</title>
+<style>
+:root{color-scheme:light dark;--fg:#122b39;--muted:#526672;--track:#dfebef;--ok:#078071;--queue:#5389e5;--line:#cfdde1;background:#f7fafb;color:var(--fg);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+@media(prefers-color-scheme:dark){:root{background:#10191f;--fg:#e4f5f6;--muted:#a4bec9;--track:#263741;--ok:#4ad9b8;--queue:#78a9ff;--line:#344750}}
+*{box-sizing:border-box}body{margin:0 auto;padding:clamp(16px,4vw,32px);max-width:780px}
+header,.row,footer{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+header{letter-spacing:.04em;font-weight:650}small,footer,#meta{color:var(--muted);font-size:13px}
+strong{font-size:clamp(32px,7vw,46px);font-weight:650;letter-spacing:-.04em}b{font-size:18px}
+button{border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;cursor:pointer;padding:6px 13px}
+button:disabled{cursor:wait;opacity:.6}.track{display:flex;height:15px;border-radius:6px;overflow:hidden;background:var(--track);margin:8px 0 10px}
+.track i{background:var(--ok);transition:width .3s}#waiting{background:var(--queue)}
+#active{margin:22px 0 6px;padding:16px 0;border-block:1px solid var(--line)}
+#active .track{height:7px}#current{font-weight:650;overflow-wrap:anywhere}#stage{color:var(--ok)}
+#groups .row{font-size:14px;margin-top:12px}footer{margin-top:20px}#message.warn{color:light-dark(#9c4500,#ffbe82)}
+#logs{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+#source{display:block;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+th,td{padding:4px;text-align:right}th{color:var(--muted);font-weight:500}th:first-child,td:first-child{text-align:left}
+tbody tr:first-child{color:var(--ok);font-weight:650}
+a{color:var(--queue);font-size:14px}#lanes{display:grid;gap:14px;margin:18px 0}
+#lanes article{padding:14px 16px;border:1px solid var(--line);border-radius:12px}
+#lanes .track{height:7px}#lanes .phase{color:var(--ok);font-weight:600}
+#lanes .loading i{width:30%;animation:loading 2s ease-in-out infinite alternate}
+@keyframes loading{to{transform:translateX(233%)}}@media(prefers-reduced-motion:reduce){#lanes .loading i{animation:none}}
+</style>
+<header><span id="title">RUA-RL　训练进度</span><a id="cfLink" hidden href="http://127.0.0.1:8767/">CF-RUA</a><a id="keepLink" hidden href="http://127.0.0.1:8768/">KL + 历史实验 →</a><button id="refresh">刷新</button></header>
+<div class="row"><strong id="percent">—</strong><b id="count">正在读取归档</b></div>
+<div class="track" role="progressbar" aria-label="已完成实验" id="total"><i id="saved"></i><i id="waiting"></i></div>
+<div class="row"><small id="local"></small><small id="cloud"></small></div>
+<section id="active" aria-live="polite">
+<div class="row"><span id="current">连接训练日志…</span><span id="stage"></span></div>
+<div class="track" id="batch" role="progressbar" aria-label="本次训练批次" aria-valuemax="24"><i id="step"></i></div>
+<div id="meta"></div>
+</section>
+<section id="lanes" aria-live="polite"></section>
+<template id="lane">
+<article>
+  <div class="row"><span class="name"></span><span class="phase"></span></div>
+  <div class="track" role="progressbar"><i></i></div>
+  <small></small>
+  <table><thead><tr><th>批次</th><th>平均奖励</th><th>有效组</th><th>梯度范数</th></tr></thead><tbody></tbody></table>
+</article>
+</template>
+<section id="logs" hidden>
+<strong style="font-size:16px;letter-spacing:normal">最近训练日志</strong>
+<small id="source"></small>
+<table><thead><tr><th>批次</th><th>平均奖励</th><th>有效组</th><th>梯度范数</th></tr></thead><tbody id="lines"></tbody></table>
+</section>
+<section id="groups"></section>
+<footer><span id="message">每 30 秒自动刷新</span><span id="time"></span></footer>
+<script>
+const el = id => document.getElementById(id);
+const text = (id, value) => el(id).textContent = value;
+let timer, busy = false, delay=30000;
+const methods={turn:'逐轮信用对照',sampled:'采样动作对照',uniform:'反事实 + 均匀重放',value:'反事实 + 价值重放'};
+const retention={base:'CF-RUA 原版',kl:'正常状态 KL',history:'历史条件策略',joint:'KL + 历史条件策略'};
+function showLogs(body, recent) {
+  body.replaceChildren();
+  for(const entry of [...recent].reverse()) {
+    const row=body.insertRow();
+    for(const value of [entry.step,entry.reward.toFixed(3),entry.valid_groups,
+                        entry.grad_norm==null?'未更新':entry.grad_norm.toPrecision(4)]) {
+      row.insertCell().textContent=value;
+    }
+  }
+}
+function showLane(run, runs) {
+  const [,method,seed]=runs[run.active];
+  const card=el('lane').content.firstElementChild.cloneNode(true);
+  card.querySelector('.name').textContent=`${methods[method] || retention[method]} · ${seed}`;
+  card.querySelector('.phase').textContent=run.stage;
+  const bar=card.querySelector('.track'), loading=run.stage==='加载模型';
+  const evaluating='episodes' in run, n=evaluating?run.episodes:run.step, max=evaluating?112:24;
+  bar.setAttribute('aria-label',`${methods[method]} · ${run.stage}`);
+  if(loading) bar.classList.add('loading');
+  else {
+    bar.setAttribute('aria-valuemax',max);bar.setAttribute('aria-valuenow',n);
+    bar.firstElementChild.style.width=`${100*n/max}%`;
+  }
+  card.querySelector('small').textContent=loading?'正在准备模型，随后评测 112 条轨迹':
+    `${evaluating?'评测轨迹':'训练批次'} ${n} / ${max}　·　非零梯度更新 ${run.updates} 次`;
+  card.querySelector('table').hidden=!run.recent.length;
+  showLogs(card.querySelector('tbody'),run.recent.slice(-3));
+  el('lanes').append(card);
+}
+function render({runs, local, cloud, failed, error, last}, initial) {
+  const ids = Object.keys(runs), done = new Set([...local, ...(cloud.done || [])]);
+  const all = local.length === ids.length, active = !done.has(cloud.active) && runs[cloud.active];
+  const keep=ids.some(id=>runs[id][1]==='joint');
+  const cf=keep || ids.some(id=>runs[id][1]==='value');
+  delay=cf?5000:30000;
+  el('cfLink').hidden=cf && !keep;
+  el('keepLink').hidden=keep;
+  text('title',keep?'策略保持与历史 · 双 T4 · Qwen3-4B':cf?'CF-RUA · Kaggle 双 T4 · Qwen3-4B':'RUA-RL　训练进度');
+  const pct = n => `${(100*n/ids.length).toFixed(1)}%`;
+  text('percent', pct(done.size)); text('count', `${done.size} / ${ids.length} 组实验已归档`);
+  document.title = `${done.size}/${ids.length} · RUA-RL 训练进度`;
+  el('total').setAttribute('aria-valuemax',ids.length); el('total').setAttribute('aria-valuenow',done.size);
+  el('saved').style.width = pct(local.length); el('waiting').style.width = pct(done.size-local.length);
+  text('local',`本地已下载 ${local.length} 组`); text('cloud',`云端待下载 ${done.size-local.length} 组`);
+  el('batch').hidden = !active; el('batch').style.display = active ? 'flex' : 'none';
+  if (active) {
+    const [scale, method, seed] = active;
+    text('current',`Qwen3-${scale}B · ${method} · ${seed}`);
+    const evaluating = 'episodes' in cloud;
+    const n = evaluating ? cloud.episodes : cloud.step;
+    const max = evaluating ? 112 : 24;
+    const stage = evaluating && n > 0 && cloud.stage === '加载模型 / 基线评测' ? '训练前评测' : cloud.stage;
+    text('stage',failed ? `上次记录：${stage}` : stage);
+    el('step').style.width = `${100*(n || 0)/max}%`;
+    el('batch').setAttribute('aria-label',evaluating ? '已落盘评测轨迹' : '本次训练批次');
+    el('batch').setAttribute('aria-valuemax',max);
+    if(n == null) el('batch').removeAttribute('aria-valuenow');
+    else el('batch').setAttribute('aria-valuenow',n);
+    text('meta',evaluating ? (n == null ? '暂未读到评测轨迹，等待下次同步' :
+      `已写入 ${n} / ${max} 条评测轨迹　·　压缩文件分批写入，计数可能滞后`) :
+      `批次 ${cloud.step} / 24 上限　·　非零梯度更新 ${cloud.updates} 次　·　达到预算可提前结束`);
+    if(stage==='专家示范微调') {
+      el('batch').style.display='none';
+      text('meta',`已完成 ${cloud.sft_step} 次监督微调，随后评测并进入在线训练`);
+    }
+  } else {
+    const pending = done.size - local.length;
+    text('current',all ? '全部实验已下载' : initial ? '正在读取云端日志…' : failed ? '暂时无法确认云端状态' :
+      pending ? `云端已有 ${pending} 份归档等待下载` : '未检测到正在写入的训练日志');
+    text('stage','');
+    text('meta',all ? '结果以最终审计为准' : initial ? '' : '下载归档和切换实验期间会保留最近记录。');
+  }
+  el('lanes').replaceChildren();
+  const liveRuns=cf?[cloud,...(cloud.parallel||[])].filter(r=>runs[r.active]&&!done.has(r.active)):[];
+  el('active').hidden=liveRuns.length>0;
+  for(const run of liveRuns) showLane(run,runs);
+  const live = active && cloud.recent?.length;
+  const source = live ? cloud.active : last?.tag;
+  const recent = (live ? cloud.recent : last?.recent) || [];
+  el('logs').hidden = !recent.length || liveRuns.length>0;
+  el('lines').replaceChildren();
+  if (recent.length) {
+    const [scale, method, seed] = runs[source];
+    const kind = local.includes(source) ? '本地归档' : live && !failed ? '云端日志' : '上次记录';
+    text('source',`${kind} · Qwen3-${scale}B · ${method} · ${seed}`);
+    showLogs(el('lines'), recent);
+  }
+  el('groups').replaceChildren();
+  const sections = cf ? Object.entries(keep?retention:methods).map(([key,label])=>[label,r=>r[1]===key]) : ids.some(id=>runs[id][1]==='sft') ? [
+    ['4B · 原温度对照',r=>r[1]==='control'],
+    ['4B · 探索增强',r=>r[1]==='explore'],
+    ['4B · SFT → GRPO',r=>r[1]==='sft']
+  ] : [['1.7B · 策略消融',r=>r[0]==='1.7' && r[1]!=='xml'],
+       ['4B · 策略消融',r=>r[0]==='4' && r[1]!=='xml'],
+       ['自由生成 XML · 两种模型',r=>r[1]==='xml']];
+  for(const [label, match] of sections) {
+    const keys=ids.filter(id=>match(runs[id]));
+    const row=document.createElement('div'); row.className='row'; row.textContent=label;
+    const value=document.createElement('span'); value.textContent=`${keys.filter(id=>done.has(id)).length} / ${keys.length}`;
+    row.append(value); el('groups').append(row);
+  }
+  el('message').classList.toggle('warn', (failed || cloud.archive_stale) && !all);
+  text('message',all ? '已停止自动刷新' : failed ? `${error}，训练状态待确认，30 秒后重试` :
+    cloud.archive_stale ? '归档列表暂未同步，保留上次计数' : `每 ${delay/1000} 秒自动刷新`);
+  text('time',cloud.time && !all ? `${cf?'最近日志':'最近成功读取'} ${cloud.time}` : '');
+  if(liveRuns.length && cloud.age>120) {
+    el('message').classList.add('warn'); text('message',`已 ${cloud.age} 秒没有新日志，显示上次记录`);
+  }
+  return all;
+}
+async function refresh(initial=false) {
+  if (busy) return;
+  busy=true; clearTimeout(timer); el('refresh').disabled=true;
+  let finished=false;
+  try {
+    if(initial) finished=render(await (await fetch('/local')).json(),true);
+    if(!finished) finished=render(await (await fetch('/progress')).json(),false);
+  } catch {
+    el('message').classList.add('warn'); text('message','本地进度服务连接中断，稍后重试');
+  } finally {
+    el('refresh').disabled=false; busy=false;
+    if(!finished) timer=setTimeout(refresh,delay);
+  }
+}
+el('refresh').onclick=()=>refresh(); refresh(true);
+</script>
+</html>

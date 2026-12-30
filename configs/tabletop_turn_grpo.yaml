@@ -1,0 +1,23 @@
+# Generate snapshots with scripts/tabletop.py --write-splits before remote training.
+# For an outcome-only comparison set train.algo=grpo and choose another run_name.
+model:
+  base_model: Qwen/Qwen3.5-4B
+  lora_rank: 16
+  max_tokens: 96
+  enable_thinking: false
+train:
+  env: tabletop
+  agent: xml_toolcall
+  algo: turn_grpo
+  group_size: 4
+  tasks_per_batch: 2
+  groups_per_batch: 2
+  num_workers: 2
+  queue_capacity: 2
+  max_staleness: 1
+  num_steps: 20
+  eval_every: 5
+  eval_tasks: 16
+  eval_k: 2
+  seed: 11768
+  run_name: tabletop_turn_grpo

@@ -1,10 +1,8 @@
-"""Executable examples (given) of conventions the hidden suite grades.
+"""Executable examples of the trainer and service contracts.
 
-Each test pins one documented contract using a small fake in place of the
-Tinker service. A test fails with NotImplementedError until the method it
-exercises is implemented; after that it shows what a correct implementation
-must do. Passing here is necessary, not sufficient: the hidden suite checks
-the same contracts more thoroughly.
+Each test pins one documented behavior using a small fake in place of the
+Tinker service. Passing here is necessary, not sufficient: the tabletop and
+counterfactual suites cover the project-specific behavior.
 """
 
 import asyncio
@@ -103,14 +101,12 @@ def test_submit_update_submits_both_operations_before_resolving_either():
     assert opt_result is client.opt_result
 
 
-@pytest.mark.parametrize("failure_stage", ["forward_submit", "optim_result"])
+@pytest.mark.parametrize("failure_stage", ["forward_submit", "optim_submit", "forward_result", "optim_result"])
 def test_submit_update_lets_sdk_errors_propagate(failure_stage):
-    """One failure at submission, one at resolution; the hidden suite covers
-    all four stages."""
     session = make_session(RecordingTrainingClient(failure_stage))
 
-    # SdkFailure is not a RuntimeError, so an unimplemented stub surfaces as
-    # NotImplementedError here instead of being mistaken for the SDK error.
+    # SdkFailure is not a RuntimeError; make sure the SDK error reaches the
+    # caller unchanged instead of being wrapped.
     with pytest.raises(SdkFailure, match=failure_stage):
         asyncio.run(
             session.submit_update([object()], loss_fn="ppo", lr=1e-5, grad_clip_norm=1.0)
@@ -119,7 +115,7 @@ def test_submit_update_lets_sdk_errors_propagate(failure_stage):
 
 # ------------------------------------------------------ training loops --
 #
-# The trainers are driven with their student methods replaced by tiny fakes,
+# The trainers are driven with their helper methods replaced by tiny fakes,
 # so each test isolates the one convention of `train()` it pins. The fake
 # session records the snapshot names it is asked for; the fake logger keeps
 # every (step, metrics) record.
@@ -254,7 +250,7 @@ def test_sync_empty_batch_is_a_skipped_step_with_a_record_but_no_update_or_snaps
 
     assert updates == 1
     assert session.snapshot_names == ["step_000000", "step_000002"]
-    # record_training (given) logs the skipped step too, marked train/skipped.
+    # record_training logs the skipped step too, marked train/skipped.
     records = train_records(logger)
     assert [step for step, _ in records] == [1, 2]
     assert records[0][1]["train/skipped"] == 1
@@ -373,9 +369,51 @@ def test_async_worker_failure_propagates_instead_of_deadlocking_the_consumer():
     trainer.rollout_worker = failing_worker
 
     async def run():
-        # WorkerFailure is not a NotImplementedError, so an unimplemented
-        # train() fails here for its own reason, not by accident.
+        # WorkerFailure must propagate unchanged from train().
         with pytest.raises(WorkerFailure, match="rollout worker failed"):
             await asyncio.wait_for(trainer.train(), timeout=1.0)
+
+    asyncio.run(run())
+
+
+def test_async_threshold_inclusive_and_drops_partitioned_by_difficulty():
+    async def run():
+        trainer, _, logger = make_async_trainer(max_staleness=1)
+        trainer.tasks_by_id["a"].info["difficulty"] = "shift"
+        trainer.version = 3
+        queue = asyncio.Queue()
+        for version in (1, 2):
+            queue.put_nowait(GroupResult("a", version, [], [0, 0]))
+        stats = {"groups_dropped_stale": 2}
+        batch = await asyncio.wait_for(trainer.collect_fresh_batch(queue, stats), 1)
+        assert batch[0].policy_version == 2 and stats["groups_dropped_stale"] == 3
+        trainer.record_training(1, batch, {})
+        record = train_records(logger)[0][1]
+        assert record["train/groups_stale/shift"] == record["train/groups_accepted/shift"] == 1
+
+    asyncio.run(run())
+
+
+def test_eval_failure_cancels_blocked_worker_and_preserves_error():
+    async def run():
+        trainer, _, _ = make_async_trainer(num_steps=2, eval_every=1)
+        stopped = asyncio.Event()
+        error = ValueError("evaluation failed")
+
+        async def worker(results, task_iter):
+            try:
+                await results.put(GroupResult("a", 0, [], [0, 0]))
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def fail(policy):
+            raise error
+
+        trainer.rollout_worker = worker
+        trainer.evaluate_now = fail
+        with pytest.raises(ValueError) as caught:
+            await asyncio.wait_for(trainer.train(), 1)
+        assert caught.value is error and stopped.is_set()
 
     asyncio.run(run())

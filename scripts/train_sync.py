@@ -1,9 +1,8 @@
-"""Entry point for synchronous training (Parts 2 and 4.1, given).
+"""Entry point for synchronous training.
 
 Examples:
-  python scripts/train_sync.py --config configs/p2a_number_search_reinforce.yaml
-  python scripts/train_sync.py --config configs/p2b_number_search_grpo.yaml \
-      --set train.lr=2e-5
+  python scripts/train_sync.py --config configs/tabletop_turn_grpo.yaml \
+      --set train.lr=1e-5
 """
 
 from __future__ import annotations
@@ -75,7 +74,7 @@ async def main() -> None:
         model_cfg, train_cfg, logger,
     )
     try:
-        # Step-0 baseline (given): evaluate the untrained policy before any
+        # Step-0 baseline: evaluate the untrained policy before any
         # update, so the eval curve starts from a real baseline instead of
         # first appearing at cfg.eval_every. train() only handles the
         # periodic evaluations. A resumed run already has its baseline in
@@ -89,7 +88,7 @@ async def main() -> None:
         await trainer.train()
     finally:
         # What this run saved on the Tinker service (sampler snapshots and
-        # resumable state); packaging and grading read final_sampler_path.
+        # resumable state); reporting reads final_sampler_path.
         write_checkpoints_manifest(
             session, train_cfg.run_name, checkpoints_manifest_path(train_cfg)
         )

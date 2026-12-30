@@ -1,4 +1,4 @@
-"""Configuration system (given).
+"""Configuration loader for experiment YAML files.
 
 Experiments are defined by YAML files in `configs/` with two sections that
 map onto the dataclasses below:
@@ -9,7 +9,7 @@ map onto the dataclasses below:
       chat_template: scottyrl/chat_templates/qwen3_5.jinja
       enable_thinking: false
     train:
-      env: number_search
+      env: tabletop
       algo: grpo
       group_size: 8
       loss_fn: ppo
@@ -17,8 +17,8 @@ map onto the dataclasses below:
 
 Any field can be overridden from the command line:
 
-    python scripts/train_sync.py --config configs/p2b_number_search_grpo.yaml \
-        --set train.lr=2e-5 --set model.temperature=0.8
+    python scripts/train_sync.py --config configs/tabletop_turn_grpo.yaml \
+        --set train.lr=1e-5 --set model.temperature=0.8
 
 `train.run_name` identifies a run: its log is runs/{run_name}.jsonl, its
 resume marker runs/{run_name}.resume.json, and its checkpoint manifest
@@ -92,9 +92,10 @@ def resolve_chat_template(path: str | Path) -> Path:
 
 @dataclass
 class TrainConfig:
-    env: str = "number_search"
+    env: str = "tabletop"
     agent: str = "xml_toolcall"
-    algo: str = "grpo"  # "reinforce" | "grpo"
+    algo: str = "grpo"  # "reinforce" | "grpo" | "turn_grpo"
+    adaptive_replay: bool = False  # prioritize failed tabletop starts, not past actions
     group_size: int = 8  # rollouts per task (1 for REINFORCE)
     tasks_per_batch: int = 8  # task groups per training step
     loss_fn: str = "ppo"  # "cross_entropy" | "importance_sampling" | "ppo"
@@ -110,10 +111,10 @@ class TrainConfig:
     # Where the per-step JSON log goes: runs/{run_name}.jsonl, derived by
     # load_config from run_name. Not settable from a config file or --set
     # (load_config rejects it), so the log, the resume marker, the
-    # checkpoints manifest, packaging and grading all follow run_name.
+    # checkpoints manifest and reporting all follow run_name.
     log_path: str | None = None
 
-    # Async-only settings (Part 3)
+    # Async-only settings
     num_workers: int = 8
     groups_per_batch: int = 8
     max_staleness: int = 2  # drop groups sampled > this many versions ago
@@ -143,6 +144,14 @@ class TrainConfig:
 
 
 def _validate_train_config(config: TrainConfig) -> None:
+    if config.algo not in {"reinforce", "grpo", "turn_grpo"}:
+        raise ValueError(f"Unknown train.algo: {config.algo}")
+    if not isinstance(config.adaptive_replay, bool):
+        raise ValueError("train.adaptive_replay must be a boolean")
+    if config.adaptive_replay and (config.env != "tabletop" or config.algo == "reinforce"):
+        raise ValueError("adaptive_replay requires tabletop and grpo or turn_grpo")
+    if config.max_staleness < 0:
+        raise ValueError("train.max_staleness must be nonnegative")
     value = config.grad_clip_norm
     if (
         not isinstance(value, (int, float))
@@ -194,7 +203,7 @@ def checkpoints_manifest_path(train_cfg: TrainConfig) -> str | None:
     """Path of runs/{run_name}.checkpoints.json, or None without a run_name.
 
     The entry scripts write this manifest when a run ends (see
-    TinkerSession.checkpoints_manifest); packaging and grading read
+    TinkerSession.checkpoints_manifest); reporting reads
     `final_sampler_path` from it.
     """
     if not train_cfg.run_name:
@@ -359,7 +368,7 @@ def load_config(path: str | Path | None = None, overrides: list[str] = ()) -> Co
         raise ValueError("model.stop_sequences must be a list of strings")
 
     # log_path follows run_name so the two cannot drift apart: the resume
-    # marker, the checkpoints manifest, packaging and grading all look for
+    # marker, the checkpoints manifest and reporting all look for
     # runs/{run_name}.jsonl. Without a run_name there is no log file.
     if config.train.run_name:
         config.train.log_path = f"runs/{config.train.run_name}.jsonl"

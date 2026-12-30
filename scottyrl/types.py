@@ -1,4 +1,4 @@
-"""Core data structures shared across scottyrl (given).
+"""Core data structures shared across scottyrl.
 
 Everything here is plain Python (no torch, no tinker) so that the data
 pipeline can be unit-tested offline. The only place that touches the Tinker
@@ -113,6 +113,8 @@ class Trajectory:
     reward: float
     num_steps: int
     info: dict[str, Any] = field(default_factory=dict)
+    # Exclusive call index and change in verifier progress for each completed turn.
+    turns: list[tuple[int, float]] = field(default_factory=list)
 
 
 @dataclass
